@@ -6,3 +6,5 @@
 
 - [Ürün ve geliştirme şartnamesi](docs/master-prompt.txt)
 - [Mimari, 1. bölüm: kapsam, mimari, riskler](docs/architecture/part-1.md)
+- [Mimari, 2. bölüm: veritabanı, API, güvenlik](docs/architecture/part-2.md)
+- [Kararlar](docs/decisions)

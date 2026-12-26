@@ -1,6 +1,6 @@
 # Mimari 1. Bölüm: Kapsam, Mimari, Riskler
 
-Durum: **onay bekliyor**. Kaynak: `docs/master-prompt.txt`. Şartnameden ayrılan her nokta 2. başlıkta yazılıdır.
+Durum: **onaylandı** (2026-12-26). Kaynak: `docs/master-prompt.txt`. Şartnameden ayrılan her nokta 2. başlıkta yazılıdır.
 
 ## 1. MVP kapsamı
 
@@ -43,7 +43,7 @@ npm'deki en yeni sürümler Expo ile uyumlu sürümler değildir. Expo'nun kendi
 | react-native-reanimated | 4.9.0 | 4.7.1 |
 | react-native-svg | 15.16.2 | 15.16.0 |
 
-NuGet sürümleri ve lisansları **doğrulanmadı**; Sprint 1'de paket sabitlenmeden önce kontrol edilir.
+NuGet sürümleri ve lisansları 2. bölümde doğrulandı.
 
 ## 3. Sistem mimarisi
 
