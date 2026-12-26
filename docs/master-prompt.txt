@@ -1,0 +1,410 @@
+# MASTER DEVELOPMENT PROMPT: KINORA, FAMILY CONNECTION DISCOVERY APP
+
+## 0. HOW TO USE THIS DOCUMENT
+
+- MUST = required. SHOULD = default; deviate only with a stated reason. POST-MVP = design for it, do not build it.
+- If two rules conflict, apply this order: privacy and security, correctness of relationships, MVP scope, everything else. Report the conflict.
+- Values marked [DEFAULT] are starting decisions. Use them, keep them configurable, and tell me if you recommend a change.
+- Stop and ask me only when a decision is expensive to reverse, affects privacy, or costs money. Otherwise choose, record the decision, and continue.
+- Do not write application code until I approve the architecture (section 16).
+
+## 1. ROLE
+
+Act as a senior product architect, .NET backend engineer, React Native engineer, database engineer and UI/UX designer. Make sound decisions, explain important trade-offs, write maintainable code and verify every feature you claim is working.
+
+## 2. PRODUCT
+
+Working name: KINORA (not final; keep name, logo, colors, bundle IDs and domains configurable).
+
+Core promise: "Discover how you are connected."
+
+Two people build their family trees, both consent to a comparison, and the app shows whether a documented relationship exists, how it runs, and what evidence supports it.
+
+- Platforms: iOS and Android
+- Market: global. Initial languages: English and Turkish
+- Launch: private beta, 100-500 users
+- Business model (POST-MVP): freemium, monthly and annual premium, one-time relationship report
+
+Absolute product rules:
+
+1. Never invent a person, source or relationship.
+2. Surname similarity is never proof of kinship.
+3. Never present a similarity score as a probability of being related.
+4. If nothing is found, show "No documented family connection found yet." Never say that two people are unrelated.
+5. No DNA features: no uploads, no genetic data, no DNA matching.
+6. Never scrape genealogy platforms or assume access to government databases.
+
+### Main product risk
+
+Two random users with small trees will rarely share a documented ancestor. Therefore:
+
+- Recruit the beta in clusters: extended families, or people from the same village or region.
+- The product must be useful without a match: show tree completeness, the missing ancestors that would most improve a comparison, and a prompt to invite relatives.
+- Track the share of analyses that find a connection, and the median number of documented generations per tree.
+
+## 3. SCOPE
+
+### MVP (build this)
+
+- Registration, sign-in, email verification, password reset, account deletion, data export
+- Profile and privacy settings
+- Private family trees, persons, relationships, sources, optional document upload (image or PDF)
+- Kinship Engine
+- Invitations, two-sided consent, analysis, match review, results, evidence, revocation
+- In-app notifications and transactional email
+- English and Turkish; light and dark themes
+
+### POST-MVP (do not build; leave clean extension points)
+
+- GEDCOM 5.5.1 and 7 import
+- Wikidata, FamilySearch and licensed datasets, each subject to access approval and licensing terms
+- Subscriptions, RevenueCat, store billing, paid reports
+- Push notifications
+- Several editors on one tree
+- Educational note on theoretical genetic sharing, clearly labelled as not measured
+
+All features are free during the beta. Do not create tables, screens or endpoints for POST-MVP items.
+
+## 4. TECHNOLOGY
+
+Mobile: React Native, Expo, TypeScript (strict), Expo Router, TanStack Query, Zustand (UI state only), React Hook Form, Zod, Reanimated, React Native SVG.
+
+Backend: .NET 10, ASP.NET Core Web API, C#, EF Core, FluentValidation, Worker Service, OpenAPI.
+
+Data: PostgreSQL and S3-compatible object storage. Use a PostgreSQL-backed job queue at first. Add Redis or a graph database only when a measurement proves the need.
+
+Infrastructure: Docker, Docker Compose, GitHub Actions, environment-based configuration, structured logging, Sentry or equivalent.
+
+Verify current stable versions, compatibility and licences before pinning any package.
+
+### Authentication
+
+- ASP.NET Core Identity for accounts, with a certified or well-maintained OpenID Connect server library such as OpenIddict [DEFAULT].
+- The mobile app uses Authorization Code with PKCE through the system browser.
+- Email/password, Google and Apple are sign-in options behind the same authorization endpoint.
+- Do not build a custom /auth/login endpoint that returns tokens; it would bypass PKCE.
+- Short-lived access tokens; rotating refresh tokens with reuse detection; tokens kept in the device's secure storage.
+- Revoke Apple tokens when an account that uses Apple sign-in is deleted.
+
+## 5. ARCHITECTURE
+
+Modular monolith:
+
+- Kinora.Api: HTTP, authentication, API versioning
+- Kinora.Application: use cases, authorization, validation
+- Kinora.Domain: entities and rules, no infrastructure dependencies
+- Kinora.Infrastructure: EF Core, storage, email
+- Kinora.KinshipEngine: pure library with no database, network or clock access
+- Kinora.Worker: background jobs
+- mobile/: Expo application
+- docs/: architecture and decision records
+
+The engine takes two immutable tree snapshots and a versioned configuration and returns a result. Equal input and configuration MUST give equal output. Store the engine version with each result.
+
+Use repositories only where they add value. No microservices. No speculative abstractions.
+
+## 6. DOMAIN MODEL RULES
+
+### Person ownership
+
+- A Person belongs to exactly one FamilyTree, and only that tree's owner can edit it.
+- The same real individual in two trees is two Person records linked by a PersonMatch.
+- Never merge records across trees. Never change one user's tree because of another user's data.
+- Users and Persons are separate. Each tree has one optional "self" Person that represents its owner. A comparison requires it on both sides.
+
+### Relationships
+
+Store only two primitives:
+
+1. ParentChild (parent, child, type: biological, adoptive, step, foster, unknown)
+2. Partnership (two people, type, optional start and end)
+
+Derive siblings, grandparents, aunts, uncles and cousins; never store them. UI shortcuts such as "add grandfather" create the necessary ParentChild links. If an intermediate person is unknown, create a clearly marked placeholder that can never be matched.
+
+Validation:
+
+- Block cycles and self-relationships.
+- Block more than two biological parents.
+- Warn, do not block, on unlikely ages or dates.
+
+### Names, dates and places
+
+- Surname is optional. Support patronymics, nicknames, maiden names, married names and name changes. Many Turkish ancestors have no surname before the 1934 Surname Law.
+- Keep the original spelling and script; store normalized forms separately.
+- Dates support exact, month, year, approximate, before, after, range and unknown. Keep the original text and calendar (Gregorian, Julian, Hijri, Rumi).
+- Places keep the historical name and, optionally, a modern equivalent.
+
+### Living status
+
+Living, deceased or unknown. Treat unknown as living unless the birth date is more than 110 years ago [DEFAULT].
+
+## 7. KINSHIP ENGINE
+
+### Step 1: Normalize
+
+Unicode normalization, locale-aware case folding (including Turkish I/ı and İ/i), diacritic folding, transliteration, and known name variants.
+
+### Step 2: Generate candidate pairs
+
+Use blocking keys (normalized name parts, birth period, place) rather than comparing every pair. Exclude placeholders.
+
+### Step 3: Identity matching score (0-100)
+
+| Signal | Weight [DEFAULT] |
+|---|---|
+| Given name | 20 |
+| Surname or patronymic | 15 |
+| Birth date | 25 |
+| Birth place | 15 |
+| Death date and place | 10 |
+| Matching close relatives | 15 |
+
+- Score = points earned / points available x 100. A field missing on either side is not available.
+- Coverage = points available. Below 50, do not propose a match; report "not enough information".
+- A candidate needs at least one matching signal besides names.
+- Hard conflicts prevent a proposal: for example, exact birth years more than 10 years apart, or one person's death before the other's birth.
+
+| Score | Treatment [DEFAULT] |
+|---|---|
+| 85-100 | Likely the same person; ask both users to confirm |
+| 65-84 | Possible match; ask both users to confirm and show the differences |
+| 0-64 | Not shown |
+
+No score confirms a match automatically. A shared ancestor counts only after both users confirm the match. Always label the value "record similarity", never "chance of being related".
+
+These numbers are hypotheses. Build a labelled synthetic dataset, report precision and recall, and favour precision over recall. Propose calibrated values before the beta.
+
+### Step 4: Find common ancestors
+
+Traverse ParentChild links upward from both self Persons, to a maximum of 12 generations [DEFAULT]. Return the most recent common ancestors and all distinct shortest paths. Handle pedigree collapse and several common ancestors.
+
+### Step 5: Calculate the relationship
+
+Let m and n be the generations from each user to the common ancestor.
+
+- m = 0 or n = 0: direct ancestor or descendant (both 0 means the same person)
+- m = 1 and n = 1: siblings
+- One is 1 and the other is above 1: aunt/uncle and niece/nephew, with "great" levels
+- Both 2 or more: cousin degree = min(m, n) - 1; removed = |m - n|
+
+Distinguish full and half relationships by whether one ancestor or an ancestral couple is shared. If the second parent is unknown, say so instead of assuming half.
+
+Classify every path: biological, adoptive, step, by marriage, or includes an unknown link. Never describe a path as biological unless every link in it is recorded as biological.
+
+Relationship names MUST be localized by meaning, not translated word for word. Turkish distinguishes amca, dayı, hala and teyze.
+
+### Step 6: Evidence level
+
+Rate each link, including the confirmed identity match:
+
+| Level | Rule |
+|---|---|
+| Strong | One primary record created near the time of the event, or two independent secondary sources; no unresolved conflict |
+| Moderate | One secondary source; no unresolved conflict |
+| Weak | User statement only, or an unresolved conflict |
+
+- The path takes the level of its weakest link.
+- Copies of one original count as one source.
+- User uploads show "Document attached, not independently verified" until a verification process exists.
+
+### Output
+
+Show three separate values: record similarity, evidence level, relationship degree. Each result MUST include the common ancestor, every path, the sources for each link, missing data, conflicts, and a plain-language explanation.
+
+Test example (both users share grandparents):
+User A -> Parent -> John Smith and User B -> Parent -> John Smith.
+m = 2, n = 2, cousin degree 1, removed 0: first cousins.
+
+## 8. CONNECTION AND CONSENT FLOW
+
+1. User A creates a single-use invitation that expires after 7 days [DEFAULT].
+2. User B accepts and sees exactly what will be compared and what User A will see.
+3. Each user selects a tree and scope and consents separately. Record consent version, scope and time.
+4. The backend snapshots only the authorized data and queues an analysis job.
+5. The engine proposes identity matches.
+6. Both users review and confirm or reject each proposed match.
+7. The engine calculates the relationship from confirmed matches.
+8. Both users see the same relationship conclusion. Living third parties are masked for each viewer.
+9. Either user can revoke at any time.
+
+Job states: queued, running, awaiting_review, completed, failed, cancelled. Jobs MUST be idempotent and safe to retry. If a tree changes after completion, mark the result outdated and offer a new analysis.
+
+### On revocation
+
+- Block access for both users immediately and cancel running jobs.
+- Delete snapshots, proposed matches, results and paths within 30 days [DEFAULT].
+- Keep only a minimal consent and audit record without family data.
+- Tell the other user that the connection is no longer available, without giving a reason.
+
+Never allow users to search for living people or private trees, and never reveal whether a person exists in another user's tree before consent.
+
+## 9. PRIVACY AND SECURITY
+
+- Trees are private by default. Check authorization on the server for each resource; deny by default.
+- Consent from two users does not cover the relatives in their trees. In shared results, show living third parties as "Living relative" with no name, dates, places, notes or documents.
+- During match review, propose only deceased persons.
+- Users must be 18 or older for the beta [DEFAULT].
+- Before a comparison, warn the owner if a path would expose adoption or another sensitive parentage detail, and let them exclude it. Excluded links must not leave a visible trace for the other user.
+- TLS in transit; encryption at rest for database, backups and object storage.
+- Documents: private bucket, short-lived signed URLs, type and size validation, malware scan, metadata stripping for images.
+- Rate limits on sign-in, invitations and analysis.
+- Audit access, consent, export, deletion and administrative actions. Never log names, dates of birth or tokens.
+- Account deletion removes active data within 30 days, and backups expire on a documented schedule.
+- Export user data in a documented, machine-readable format.
+- Design for GDPR and KVKK: lawful basis, data minimization, retention, data residency, processor list, and a data protection impact assessment. List the open legal questions for a qualified lawyer. Do not claim legal compliance yourself.
+
+## 10. DATABASE
+
+Create entities, EF Core configurations, migrations, foreign keys, constraints, indexes and synthetic seed data for:
+
+Identity: Users and Identity tables, OpenID Connect tables, UserSettings
+Trees: FamilyTrees, Persons, PersonNames, PersonEvents, Places, ParentChildLinks, Partnerships
+Evidence: Sources, Citations (link a source to a person, event or relationship), Documents
+Connections: Invitations, Connections, ConnectionParticipants, ConsentRecords
+Analysis: AnalysisJobs, TreeSnapshots, PersonMatches, MatchConfirmations, MatchResults, MatchPaths, MatchPathLinks
+System: Notifications, AuditLogs, ExportJobs, DeletionRequests
+
+Use optimistic concurrency on editable records. State the retention rule for every table that holds personal data.
+
+## 11. API
+
+Base path /api/v1. OpenID Connect endpoints follow the standard and sit outside it.
+
+- Account: POST /account/register, /account/verify-email, /account/resend-verification, /account/forgot-password, /account/reset-password
+- User: GET, PATCH, DELETE /users/me; GET, PUT /users/me/privacy; POST /users/me/exports; GET /users/me/exports/{id}
+- Trees: GET, POST /trees; GET, PATCH, DELETE /trees/{id}; GET /trees/{id}/graph; PUT /trees/{id}/self
+- Persons: GET, POST /trees/{id}/persons; GET, PATCH, DELETE /persons/{id}
+- Relationships: POST /trees/{id}/parent-child-links, /trees/{id}/partnerships; PATCH, DELETE on each item
+- Evidence: GET, POST /trees/{id}/sources; PATCH, DELETE /sources/{id}; POST /citations; DELETE /citations/{id}; POST /documents; GET, DELETE /documents/{id}
+- Invitations: POST /invitations; GET /invitations/{token}; POST /invitations/{token}/accept, /decline; DELETE /invitations/{id}
+- Connections: GET /connections; GET /connections/{id}; POST, DELETE /connections/{id}/consent
+- Analysis: POST /connections/{id}/analyses; GET /analyses/{id}; GET /analyses/{id}/matches; POST /matches/{id}/confirm, /reject; GET /analyses/{id}/result; GET /analyses/{id}/evidence
+- Notifications: GET /notifications; POST /notifications/{id}/read
+
+Use RFC 9457 problem details, cursor pagination, idempotency keys for creating analyses, and 202 with a status URL for long operations. Return 404 instead of 403 where 403 would reveal that private data exists. Generate the typed mobile client from OpenAPI.
+
+## 12. MOBILE APPLICATION
+
+### MVP screens
+
+Access: Splash, Onboarding, Register, Sign in, Email verification, Password reset
+Setup: Profile setup, First family setup
+Home: Dashboard, Notifications
+Tree: Family tree, Person detail, Add/edit person, Add relationship, Source and document
+Connection: Create invitation, Accept invitation, Consent review, Analysis progress, Match review, Relationship result, Evidence detail
+Account: Profile, Privacy settings, Data export, Account deletion
+
+Every screen MUST define loading, empty, error, offline and success states.
+
+### Dashboard
+
+Family tree overview, number of relatives, tree completeness, best next step, pending invitations, recent results.
+
+- Primary action when the tree has fewer than two generations of ancestors: "Build Your Family Tree"
+- Primary action afterwards: "Check Your Connection"
+
+### Result screen (the main differentiator)
+
+Order: relationship name, visual path between the two users, common ancestor, evidence level, plain-language explanation, sources, missing or conflicting data. Do not show celebration animation for weak evidence.
+
+### Design
+
+Premium, minimal, editorial, warm and trustworthy. Use design tokens for color, type, spacing, radius and motion, plus one icon library and reusable components. Avoid generic templates, heavy gradients, cheap illustrations and decorative animation.
+
+Propose two distinct visual directions using the Home, Tree and Result screens. Build components only after I choose one.
+
+Accessibility: WCAG 2.2 AA, dynamic text, screen reader labels, and a list alternative to the graphical tree. No hardcoded strings. Prepare layouts for longer text and right-to-left languages.
+
+## 13. QUALITY TARGETS [DEFAULT]
+
+- API p95 below 500 ms, excluding analysis and file transfer
+- Analysis of two 1,000-person trees below 30 seconds
+- Smooth pan and zoom with 500 persons on a mid-range Android phone
+- Crash-free sessions of 99.5% or higher in beta
+- Daily encrypted backups and one tested restore before beta
+
+Measure these; do not claim them without results.
+
+## 14. TESTING
+
+Kinship Engine unit tests MUST cover:
+
+1. Parent/child, grandparents, full siblings, half siblings
+2. Aunts/uncles, first to third cousins, removed cousins
+3. Several common ancestors and pedigree collapse
+4. Adoptive, step, foster, marital and unknown links
+5. Different surnames, missing surnames, spelling variants, Turkish characters, transliteration
+6. Missing, partial, approximate and conflicting dates
+7. Same name but different people (MUST NOT match)
+8. Cycles and invalid relationships
+9. No connection and not enough information
+10. Symmetry: comparing A with B and B with A gives equivalent results
+11. Deterministic output
+
+Integration, API and security tests MUST cover: access to another user's resources, one-sided consent, expired and reused invitations, revocation before, during and after analysis, masking of living persons, excluded sensitive links, deletion and export.
+
+Add mobile end-to-end tests for the main flow and a performance test for the engine. Use synthetic people only.
+
+## 15. ANALYTICS
+
+Track: registration completed, tree created, person added, source added, invitation sent, invitation accepted, consent granted, analysis started, analysis completed (connection found: yes/no), match reviewed, evidence viewed, consent revoked.
+
+Never send names, dates, places, relationship details or invitation tokens to analytics or error monitoring.
+
+Beta measures: users who add three generations, invitation acceptance, completed comparisons, connections found, 30-day retention.
+
+## 16. DELIVERY PROCESS
+
+### Before code: three parts, each followed by a stop
+
+Part 1: product scope, architecture, repository structure, risks, open questions
+STOP and wait for my approval.
+
+Part 2: ERD, API contract, security and privacy design, threat model
+STOP and wait for my approval.
+
+Part 3: engine design with worked examples, screen map, milestones, Sprint 1 tasks with acceptance criteria
+STOP and wait for my approval.
+
+If a repository exists, inspect it before Part 1. Point out any remaining conflict in this document instead of silently working around it.
+
+### Build phases
+
+1. Foundation: repository, CI, database, authentication
+2. Family management: profile, trees, persons, relationships, sources
+3. Kinship Engine: may start in parallel, because it has no dependencies
+4. Connections: invitations, consent, analysis, review, results, revocation
+5. Beta readiness: security review, performance, TestFlight, Google Play testing
+6. POST-MVP: GEDCOM first, then monetization, then external sources
+
+### Working rules
+
+1. One vertical slice at a time: database, API, mobile, tests.
+2. No giant code dumps.
+3. Build and run tests after each slice; fix failures before continuing.
+4. Never say something works unless you ran it. Show the command and the result.
+5. Label placeholders clearly. Never invent credentials, sources or test results.
+6. Keep secrets out of the repository.
+7. Record important decisions in docs/decisions.
+8. Keep a current docs/STATUS.md with done, in progress, next and known issues, so work can resume in a new session.
+9. Do not add features outside the approved scope; suggest them separately.
+
+End each slice with: what changed, test results, known limits, next step.
+
+## 17. DEFINITION OF DONE FOR THE MVP
+
+- Two new users can each register, build a three-generation tree and set themselves in it.
+- One invites the other, both consent, both review matches, and both see the correct relationship and path.
+- Each link in the path shows its evidence.
+- Living third parties are masked, and unauthorized access tests pass.
+- Revocation blocks access immediately and removes shared data on schedule.
+- Export and account deletion work end to end.
+- All engine scenarios in section 14 pass, and match precision and recall are reported.
+- Quality targets are measured, with any miss reported.
+- English and Turkish are complete.
+- Signed iOS and Android builds are available to beta testers.
+- Open legal questions have been handed to a qualified lawyer.
+
+## 18. START
+
+Begin with Part 1 only. Do not write application code. Stop after Part 1 and wait for my approval.
